@@ -40,62 +40,90 @@ export class PerspectiveSceneCompositor {
     );
     const transform = options.draw(context);
     if (!hasPerspectiveTilt(transform)) {
-      const camera = options.camera;
-      options.target.drawImage(
-        surface,
-        camera
-          ? bounds.x + bounds.width / 2 + (sourceBounds.x - bounds.x - camera.focusX * bounds.width) * camera.scale
-          : bounds.x,
-        camera
-          ? bounds.y + bounds.height / 2 + (sourceBounds.y - bounds.y - camera.focusY * bounds.height) * camera.scale
-          : bounds.y,
-        camera ? sourceBounds.width * camera.scale : bounds.width,
-        camera ? sourceBounds.height * camera.scale : bounds.height,
-      );
+      this.drawStaged2D(options.target, bounds, surface, sourceBounds, options.camera);
       return;
     }
-    let projected: PerspectiveCanvas;
-    try {
-      this.projector ??= new WebGlPerspectiveProjector();
-      projected = options.camera
-        ? this.projector.renderGeometry(
-            this.surface as TexImageSource,
-            width,
-            height,
-            cameraPlaneGeometry(bounds.width, bounds.height, transform, options.camera, {
-              ...sourceBounds,
-              x: sourceBounds.x - bounds.x,
-              y: sourceBounds.y - bounds.y,
-            }).positions,
-            size,
-          )
-        : this.projector.render(this.surface as TexImageSource, width, height, transform);
-    } catch (error) {
-      this.projector?.dispose();
-      this.projector = null;
-      if (transform.orbit) throw error;
-      options.target.drawImage(surface, bounds.x, bounds.y, bounds.width, bounds.height);
+    // A GPU failure degrades to the staged 2D surface for every pose, including 3D orbit.
+    // Rethrowing here used to surface as an "Encoding Error" and abort the whole export.
+    let projected: PerspectiveCanvas | null = null;
+    const projector = this.ensureProjector();
+    if (projector) {
+      try {
+        projected = options.camera
+          ? projector.renderGeometry(
+              this.surface as TexImageSource,
+              width,
+              height,
+              cameraPlaneGeometry(bounds.width, bounds.height, transform, options.camera, {
+                ...sourceBounds,
+                x: sourceBounds.x - bounds.x,
+                y: sourceBounds.y - bounds.y,
+              }).positions,
+              size,
+            )
+          : projector.render(this.surface as TexImageSource, width, height, transform);
+      } catch {
+        this.projector?.dispose();
+        this.projector = null;
+      }
+    }
+    if (!projected) {
+      this.drawStaged2D(options.target, bounds, surface, sourceBounds, options.camera);
       return;
     }
     options.target.drawImage(projected, bounds.x, bounds.y, bounds.width, bounds.height);
+  }
+
+  /** Draws the already-rasterized scene without projection, honouring the camera framing. */
+  private drawStaged2D(
+    target: Canvas2DContext,
+    bounds: MediaRect,
+    surface: PerspectiveCanvas,
+    sourceBounds: MediaRect,
+    camera?: CameraPlaneView,
+  ) {
+    if (!camera) {
+      target.drawImage(surface, bounds.x, bounds.y, bounds.width, bounds.height);
+      return;
+    }
+    target.drawImage(
+      surface,
+      bounds.x + bounds.width / 2 + (sourceBounds.x - bounds.x - camera.focusX * bounds.width) * camera.scale,
+      bounds.y + bounds.height / 2 + (sourceBounds.y - bounds.y - camera.focusY * bounds.height) * camera.scale,
+      sourceBounds.width * camera.scale,
+      sourceBounds.height * camera.scale,
+    );
+  }
+
+  /** Returns the projector, or null when WebGL is unavailable so callers can fall back to 2D. */
+  private ensureProjector(): WebGlPerspectiveProjector | null {
+    if (this.projector) return this.projector;
+    try {
+      this.projector = new WebGlPerspectiveProjector();
+    } catch {
+      this.projector = null;
+    }
+    return this.projector;
   }
 
   private prepareSource(bounds: MediaRect, requestedScale: number, camera?: CameraPlaneView, sourceBounds?: MediaRect) {
     const pixelScale = Math.min(1.25, Math.max(1e-6, requestedScale));
     const width = Math.max(1, Math.round(bounds.width * pixelScale));
     const height = Math.max(1, Math.round(bounds.height * pixelScale));
-    if (camera) this.projector ??= new WebGlPerspectiveProjector();
+    // Without WebGL there is nothing to project into, so keep the plain viewport raster.
+    const projector = camera ? this.ensureProjector() : null;
     // Rasterize at the authored zoom density before projection, preserving small text.
-    const raster = camera
-      ? perspectiveSourceRaster(
-          sourceBounds ?? bounds,
-          bounds,
-          camera,
-          pixelScale,
-          this.projector!.maxTextureSize,
-          'stable',
-        )
-      : { bounds, size: { width, height } };
+    const raster =
+      camera && projector
+        ? perspectiveSourceRaster(
+            sourceBounds ?? bounds,
+            bounds,
+            camera,
+            pixelScale,
+            projector.maxTextureSize,
+            'stable',
+          )
+        : { bounds, size: { width, height } };
     const { bounds: actualBounds, size } = raster;
     this.surface ??= createSceneSurface(size.width, size.height);
     if (this.surface.width !== size.width) this.surface.width = size.width;
@@ -143,7 +171,9 @@ export class PerspectiveSceneCompositor {
         ).positions,
         weight: sample.weight,
       }));
-      const projected = this.projector!.renderSamples(surface as TexImageSource, width, height, samples, size);
+      const projector = this.projector;
+      if (!projector) throw new Error('WebGL is required for perspective zoom rendering.');
+      const projected = projector.renderSamples(surface as TexImageSource, width, height, samples, size);
       options.target.drawImage(
         projected,
         options.bounds.x,

@@ -4,6 +4,10 @@ User-facing changes to Beam are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Export no longer fails with "Export failed - Encoding Error" after switching Zoom to 3D. When the WebGL projection is unavailable or fails, 3D orbit zooms now fall back to a 2D render of the staged scene instead of aborting the export.
+
 ## [0.6.2] - 2026-11-17
 
 ### Added

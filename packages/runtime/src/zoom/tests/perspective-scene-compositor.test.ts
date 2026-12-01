@@ -162,6 +162,79 @@ describe('PerspectiveSceneCompositor', () => {
     },
   );
 
+  it('falls back to the staged 2D surface when an orbit projection fails', () => {
+    projector.render.mockImplementation(() => {
+      throw new Error('Orbit GPU failure');
+    });
+    const target = { drawImage: vi.fn() } as unknown as CanvasRenderingContext2D;
+    const compositor = new PerspectiveSceneCompositor();
+
+    expect(() =>
+      compositor.render({
+        target,
+        bounds: { x: 10, y: 20, width: 100, height: 50 },
+        pixelScale: 1,
+        draw: () => ({
+          tiltX: 0,
+          tiltY: 0,
+          orbit: { azimuth: 0.2, elevation: 0.1, distance: 1, strength: 1 },
+        }),
+      }),
+    ).not.toThrow();
+
+    expect(target.drawImage).toHaveBeenCalledWith(expect.any(TestOffscreenCanvas), 10, 20, 100, 50);
+    expect(projector.dispose).toHaveBeenCalledOnce();
+    compositor.dispose();
+  });
+
+  it('falls back to the staged 2D surface when an orbit camera projection fails', () => {
+    projector.renderGeometry.mockImplementation(() => {
+      throw new Error('Orbit camera GPU failure');
+    });
+    const target = { drawImage: vi.fn() } as unknown as CanvasRenderingContext2D;
+    const compositor = new PerspectiveSceneCompositor();
+
+    expect(() =>
+      compositor.render({
+        target,
+        bounds: { x: 0, y: 0, width: 400, height: 240 },
+        pixelScale: 1,
+        camera: { scale: 1, focusX: 0.5, focusY: 0.5 },
+        sourceBounds: { x: 0, y: 0, width: 400, height: 240 },
+        draw: () => ({
+          tiltX: 0,
+          tiltY: 0,
+          orbit: { azimuth: 0.2, elevation: 0.1, distance: 1, strength: 1 },
+        }),
+      }),
+    ).not.toThrow();
+
+    // The camera fallback draws the padded staged raster at the authored framing.
+    expect(target.drawImage).toHaveBeenCalledWith(expect.any(TestOffscreenCanvas), 0, 0, 401, 241);
+    compositor.dispose();
+  });
+
+  it('renders a camera scene in 2D when WebGL is unavailable instead of failing the export', () => {
+    projector.failInitialization = true;
+    const target = { drawImage: vi.fn() } as unknown as CanvasRenderingContext2D;
+    const compositor = new PerspectiveSceneCompositor();
+
+    expect(() =>
+      compositor.render({
+        target,
+        bounds: { x: 0, y: 0, width: 400, height: 240 },
+        pixelScale: 1,
+        camera: { scale: 2, focusX: 0.5, focusY: 0.5 },
+        sourceBounds: { x: -100, y: -80, width: 600, height: 400 },
+        draw: () => ({ tiltX: 0.1, tiltY: 0 }),
+      }),
+    ).not.toThrow();
+
+    expect(target.drawImage).toHaveBeenCalledOnce();
+    expect(projector.renderGeometry).not.toHaveBeenCalled();
+    compositor.dispose();
+  });
+
   it('captures the whole plane at zoom density while keeping output dimensions independent', () => {
     projector.renderGeometry.mockReturnValue({});
     const target = { drawImage: vi.fn() } as unknown as CanvasRenderingContext2D;
